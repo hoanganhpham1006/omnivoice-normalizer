@@ -10,8 +10,9 @@ for the words a speaker would actually say.
 This module turns written form into spoken form before the request leaves the
 router:
 
+    id  revonorm          Bahasa Indonesia + field-specific banking readings
     vn  soe-vinorm        CRF non-standard-word tagger + rule expanders
-    jp  WeTextProcessing  pynini WFST grammars (tn.japanese), kanji-numeral output
+    jp  Mecari pronunciation-only spans, banking rules, WeTextProcessing + pyopenjtalk
 
 It deliberately imports no torch. The router runs in its own CPU-only conda env
 (``omnivoice-nlp``) because soe-vinorm pins ``numpy<2`` and
@@ -19,15 +20,17 @@ It deliberately imports no torch. The router runs in its own CPU-only conda env
 transformers. Keeping the two apart means the TTS stack's dependency tree is
 never touched by a front-end library.
 
-Every import is lazy and every failure is non-fatal: if a library is missing or
-raises, the original text is returned and the request still gets audio.
+Japanese and Indonesian banking fields fail closed on invalid input. Other
+Japanese text and Vietnamese retain their existing fallback behavior.
 
 Env knobs:
     OMNIVOICE_NORMALIZE         "0" disables the whole layer (default on)
     OMNIVOICE_NORM_CACHE_DIR    where the Japanese FSTs are cached/built
     OMNIVOICE_NORM_CACHE_SIZE   LRU entries for (lang, text) results
     OMNIVOICE_NORM_MAX_CHARS    inputs longer than this are passed through
+    OMNIVOICE_JA_MECARI        "0" skips prediction, retaining banking rules
     OMNIVOICE_JA_TRANSLITERATE  "1" renders latin words as katakana
+    OMNIVOICE_VN_DECIMAL_WORD   word spoken for a decimal mark (default "phẩy")
 """
 
 from __future__ import annotations
@@ -39,9 +42,13 @@ import re
 import time
 from typing import Callable, Dict, Optional, Tuple
 
+import japanese_banking
+import japanese_normalization
+import mecari_runtime
+
 log = logging.getLogger("omnivoice-normalize")
 
-SUPPORTED_LANGS = ("jp", "vn")
+SUPPORTED_LANGS = ("jp", "vn", "id")
 
 def _flag(name: str, default: str = "1") -> bool:
     return os.environ.get(name, default).strip().lower() not in ("0", "false", "no")
@@ -54,6 +61,7 @@ ENABLED = _flag("OMNIVOICE_NORMALIZE")
 # whether this is a win depends on the text a deployment actually sends. See
 # benchmarks/ja_normalization/README.md for the per-category evidence.
 LANG_ENABLED = {
+    "id": _flag("OMNIVOICE_NORMALIZE_ID"),
     "vn": _flag("OMNIVOICE_NORMALIZE_VN"),
     "jp": _flag("OMNIVOICE_NORMALIZE_JP"),
 }
@@ -185,7 +193,7 @@ def _ja_restore_punctuation(original: str, out: str) -> str:
 # surface string for every 記号 token - so _to_kana walks run_frontend()
 # itself and keeps the pronunciation for alphabet symbols only. Everything
 # else is formatted exactly as g2p would (verified identical on 8,720 real
-# fragments; see docs/research/ja-letter-readings.md).
+# fragments; see docs/ja-letter-readings-implementation.md, section 3.1).
 
 
 @functools.lru_cache(maxsize=1)
@@ -216,7 +224,7 @@ def _to_kana(text: str) -> str:
         # (X -> エック’ス).
         kana = "".join(parts).replace("’", "")
     except Exception as exc:  # noqa: BLE001
-        log.warning("kana reading failed for %r (%s); keeping original", text[:40], exc)
+        log.warning("kana reading failed (%s), keeping original", type(exc).__name__)
         return text
     return kana if kana.strip() else text
 
@@ -512,6 +520,132 @@ def _vi_restore_spacing(out: str) -> str:
 
 
 # ---------------------------------------------------------------------------
+# Vietnamese dot-decimals
+# ---------------------------------------------------------------------------
+
+# Written Vietnamese uses "," for the decimal mark and "." for thousands, and
+# soe-vinorm follows that convention strictly. But callers routinely write
+# decimals with a dot, and soe-vinorm then misreads them: "6.6" becomes a date
+# ("sáu tháng sáu"), "0.5" becomes "không. năm", "10.25" is read digit by
+# digit. Rewriting an unambiguous dot-decimal to the comma form makes it read
+# "sáu phẩy sáu", which is how a Vietnamese speaker says it.
+#
+# A dot followed by exactly three digits stays a thousands separator
+# ("150.000", "1.500"), as do multi-dot runs (dates "6.6.2023", IPs, versions)
+# and numbers glued to a letter ("v6.6"). A number right after a date/time cue
+# ("ngày 6.6", "lúc 14.30") is left for soe-vinorm to read as a date.
+_VI_DOT_DECIMAL_RE = re.compile(
+    r"(?<![\w.,])(\d+)\.(\d{1,2}|\d{4,})(?!\d|[.,]\d)"
+)
+_VI_DATE_CUE_RE = re.compile(r"(?:ngày|mùng|mồng|hôm|lúc)\s*$", re.IGNORECASE)
+
+
+def _vi_dot_decimals_to_comma(text: str) -> str:
+    def repl(m: "re.Match[str]") -> str:
+        if _VI_DATE_CUE_RE.search(text, 0, m.start()):
+            return m.group(0)
+        return f"{m.group(1)},{m.group(2)}"
+
+    return _VI_DOT_DECIMAL_RE.sub(repl, text)
+
+
+# Every comma-decimal (dot-decimals were already converted above) is written out
+# with an explicit decimal word before soe-vinorm sees it, for two reasons:
+#
+# 1. The word. soe-vinorm says "phẩy", the textbook decimal mark, but the vn
+#    TTS checkpoint swallows it: in "từ ba phẩy một phần trăm đến ..." the
+#    "phẩy" was dropped in 9 of 15 generations (heard as "ba một phần trăm"),
+#    and num_step 32 did not help (9/15). With "chấm" that sentence was fine
+#    (0 of 30), but "chấm" was dropped in 13 of 15 generations of "lãi suất
+#    6.8% trên năm" where "phẩy" was dropped in 1 of 10, so neither word is
+#    reliable everywhere. The default stays the textbook "phẩy";
+#    OMNIVOICE_VN_DECIMAL_WORD overrides it.
+# 2. The fraction. soe-vinorm reads every fraction digit by digit ("4,75%" ->
+#    "bốn phẩy bảy năm"), but a two-digit fraction is said as a number ("bảy
+#    mươi lăm"), and "năm" also means "year" next to "phần trăm trên năm". A
+#    fraction 10-99 is therefore left whole, which soe-vinorm reads as an
+#    integer; any other fraction is split into single digits so a leading zero
+#    survives ("4,05" -> "bốn chấm không năm", not "bốn chấm năm").
+VI_DECIMAL_WORD = os.environ.get("OMNIVOICE_VN_DECIMAL_WORD", "phẩy").strip() or "phẩy"
+_VI_COMMA_DECIMAL_RE = re.compile(
+    r"(?<![\w.,])(\d{1,3}(?:\.\d{3})+|\d+),(\d+)(?!\d|[.,]\d)"
+)
+
+
+def _vi_spell_decimals(text: str, word: str = None) -> str:
+    word = word or VI_DECIMAL_WORD
+
+    def repl(m: "re.Match[str]") -> str:
+        if _VI_DATE_CUE_RE.search(text, 0, m.start()):
+            return m.group(0)
+        frac = m.group(2)
+        if not (len(frac) == 2 and frac[0] != "0"):
+            frac = " ".join(frac)
+        return f"{m.group(1)} {word} {frac}"
+
+    return _VI_COMMA_DECIMAL_RE.sub(repl, text)
+
+
+# ---------------------------------------------------------------------------
+# Vietnamese all-caps words
+# ---------------------------------------------------------------------------
+
+# CRM data often writes names in capitals ("anh NGUYỄN NGỌC QUỲNH"). The vn
+# model's tokenizer splits capitals into letter fragments (NG|UY|Ễ|N) that look
+# like an acronym such as BIDV, and the name came out garbled in 3 of 3
+# generations ("Nganhuy Queenish"); the same name in normal case was read
+# correctly 3 of 3. soe-vinorm leaves capitals untouched, so a run of all-caps
+# words is put into title case here -- but only when a word in the run carries
+# a Vietnamese diacritic, because real acronyms (BIDV, OTP, SMS, VIP) never do
+# and must stay capitals to be spelled out.
+#
+# Inside such a run, a word without diacritics ("AN" in "TRẦN VĂN AN") is
+# title-cased only if it is spelled like a Vietnamese syllable, so an acronym
+# next to a name ("BIDV HÀ NỘI") keeps its capitals.
+_VI_WORD_RE = re.compile(r"(\W*)([^\W\d_]+)(\W*)")
+_VI_SPACE_SPLIT_RE = re.compile(r"([ \t]+)")
+_VI_ASCII_SYLLABLE_RE = re.compile(
+    r"(?:ngh|ng|nh|ch|gh|gi|kh|ph|qu|th|tr|[bcdghklmnpqrstvx])?"
+    r"[aeiouy]{1,3}(?:ng|nh|ch|[cmnpt])?",
+    re.IGNORECASE,
+)
+# A form of address marks what follows as a name even without diacritics
+# ("chị HOA", "anh AN"); the syllable check above still keeps "anh BIDV".
+_VI_NAME_CUES = frozenset(
+    "anh chị em ông bà cô chú bác cậu dì thím mợ bạn".split()
+)
+
+
+def _vi_title_case_caps(text: str) -> str:
+    tokens = _VI_SPACE_SPLIT_RE.split(text)
+
+    def caps_word(tok: str):
+        m = _VI_WORD_RE.fullmatch(tok)
+        return m if m and m.group(2).isupper() else None
+
+    i = 0
+    while i < len(tokens):
+        if not caps_word(tokens[i]):
+            i += 1
+            continue
+        j = i  # extend the run over "WORD<space>WORD<space>WORD"
+        while j + 2 < len(tokens) and caps_word(tokens[j + 2]):
+            j += 2
+        run = range(i, j + 1, 2)
+        prev = tokens[i - 2].strip().lower() if i >= 2 else ""
+        if prev in _VI_NAME_CUES or any(
+            not caps_word(tokens[k]).group(2).isascii() for k in run
+        ):
+            for k in run:
+                lead, word, trail = caps_word(tokens[k]).groups()
+                if word.isascii() and not _VI_ASCII_SYLLABLE_RE.fullmatch(word):
+                    continue  # acronym inside a name run
+                tokens[k] = f"{lead}{word.capitalize()}{trail}"
+        i = j + 1
+    return "".join(tokens)
+
+
+# ---------------------------------------------------------------------------
 # Per-language backends
 # ---------------------------------------------------------------------------
 
@@ -594,6 +728,22 @@ def _dist_version(name: str) -> str:
         return "unknown"
 
 
+class _IndonesianBackend(_Backend):
+    lang = "id"
+    library = "revonorm"
+
+    def _build(self) -> Callable[[str], str]:
+        from indonesian_normalization import normalize_id
+
+        self.version = _dist_version(self.library)
+        if normalize_id("Ada 12 transaksi.") != "Ada dua belas transaksi.":
+            raise RuntimeError("Indonesian normalization self-test failed")
+        return normalize_id
+
+    def postprocess(self, original: str, out: str) -> str:
+        return _strip_emoji(out)
+
+
 class _VietnameseBackend(_Backend):
     lang = "vn"
     library = "soe-vinorm"
@@ -608,6 +758,9 @@ class _VietnameseBackend(_Backend):
         normalizer.normalize("Đơn hàng 150.000 đồng giao ngày 25/12/2023.")
         return normalizer.normalize
 
+    def preprocess(self, text: str) -> str:
+        return _vi_spell_decimals(_vi_dot_decimals_to_comma(_vi_title_case_caps(text)))
+
     def postprocess(self, original: str, out: str) -> str:
         return _strip_emoji(_vi_restore_spacing(out))
 
@@ -615,6 +768,15 @@ class _VietnameseBackend(_Backend):
 class _JapaneseBackend(_Backend):
     lang = "jp"
     library = "WeTextProcessing"
+
+    def __call__(self, text):
+        predict = mecari_runtime.worker.analyze if mecari_runtime.ENABLED else lambda s: None
+        return japanese_normalization.normalize(text, super().__call__, predict)
+
+    def status(self):
+        status = mecari_runtime.worker.status()
+        status["enabled"] = ENABLED and LANG_ENABLED["jp"] and mecari_runtime.ENABLED
+        return {**super().status(), "mecari": status}
 
     def _build(self) -> Callable[[str], str]:
         from tn.japanese.normalizer import Normalizer as JaNormalizer
@@ -634,6 +796,10 @@ class _JapaneseBackend(_Backend):
             tag_oov=False,
         )
         normalizer.normalize("2023年11月14日、150,000円を10km/hで。")
+        # Exercise the kana path in this router process. This phrase
+        # also initializes pyopenjtalk's lazy Sudachi dictionary, which
+        # a first request with a clock time would otherwise have to load.
+        _openjtalk().run_frontend("十七時三十分")
         return normalizer.normalize
 
     def preprocess(self, text: str) -> str:
@@ -651,6 +817,7 @@ class _JapaneseBackend(_Backend):
 _BACKENDS: Dict[str, _Backend] = {
     "vn": _VietnameseBackend(),
     "jp": _JapaneseBackend(),
+    "id": _IndonesianBackend(),
 }
 
 
@@ -660,12 +827,20 @@ _BACKENDS: Dict[str, _Backend] = {
 
 
 @functools.lru_cache(maxsize=CACHE_SIZE)
-def _normalize_cached(lang: str, text: str) -> str:
+def _normalize_cached(lang: str, text: str, generation: int = 0) -> str:
+    # The generation changes on worker recovery, invalidating fallback entries.
+    return _normalize_uncached(lang, text)
+
+
+def _normalize_uncached(lang: str, text: str) -> str:
     backend = _BACKENDS[lang]
     out = backend(text)
 
     # Safety valve. A front-end library must never be able to break a request,
     # so anything implausible falls back to what the caller sent.
+    if lang == "jp" and japanese_banking.sensitive(text) and (
+            not out.strip() or len(out) > MAX_GROWTH * len(text)):
+        raise RuntimeError("Invalid Japanese normalization result")
     if not out or not out.strip():
         log.warning("%s normalizer returned empty output; using original", lang)
         return text
@@ -681,12 +856,30 @@ def _normalize_cached(lang: str, text: str) -> str:
 def normalize(lang: str, text: str) -> Tuple[str, float, bool]:
     """Return ``(text, elapsed_ms, applied)`` for one request.
 
-    Never raises: any failure yields the original text with ``applied=False``.
+    Ordinary JP/VN errors pass through. Sensitive Japanese data and
+    Indonesian fields fail closed.
     """
     if (not ENABLED or not LANG_ENABLED.get(lang, True)
             or lang not in _BACKENDS or not text or not text.strip()):
         return text, 0.0, False
+    if lang == "id":
+        # Keep account numbers and OTPs out of the shared LRU. Reject invalid
+        # bank fields instead of quietly sending unnormalized digits to TTS.
+        from indonesian_normalization import InvalidField
+        if len(text) > MAX_CHARS:
+            raise InvalidField("Indonesian input exceeds the normalization limit")
+        start = time.perf_counter()
+        backend = _BACKENDS[lang]
+        if not backend.load():
+            raise RuntimeError("Indonesian normalizer unavailable")
+        out = backend(text)
+        if not out.strip() or len(out) > MAX_GROWTH * len(text):
+            raise InvalidField("Invalid normalized Indonesian text")
+        return out, (time.perf_counter() - start) * 1000, out != text
+    private = lang == "jp" and japanese_banking.sensitive(text)
     if len(text) > MAX_CHARS:
+        if private:
+            raise japanese_banking.InvalidJapaneseField()
         log.warning(
             "text of %d chars exceeds OMNIVOICE_NORM_MAX_CHARS=%d; passing through",
             len(text), MAX_CHARS,
@@ -695,12 +888,19 @@ def normalize(lang: str, text: str) -> Tuple[str, float, bool]:
 
     t0 = time.perf_counter()
     try:
-        out = _normalize_cached(lang, text)
+        if private or (lang == "jp" and mecari_runtime.ENABLED and not mecari_runtime.worker.ready):
+            out = _normalize_uncached(lang, text)
+        else:
+            # Do not pin a temporary queue fallback in the shared cache.
+            generation = (mecari_runtime.worker.starts + mecari_runtime.worker.fallbacks
+                          if lang == "jp" else 0)
+            out = _normalize_cached(lang, text, generation)
+    except japanese_banking.InvalidJapaneseField:
+        raise
     except Exception as exc:  # noqa: BLE001
-        log.warning(
-            "%s normalization failed (%s: %s); using original text",
-            lang, type(exc).__name__, exc,
-        )
+        if private:
+            raise RuntimeError("Japanese normalizer unavailable") from None
+        log.warning("%s normalization failed (%s), using original text", lang, type(exc).__name__)
         return text, (time.perf_counter() - t0) * 1000, False
     return out, (time.perf_counter() - t0) * 1000, out != text
 
@@ -721,7 +921,13 @@ def warmup(langs=SUPPORTED_LANGS) -> Dict[str, bool]:
             out[lang] = False
             continue
         out[lang] = _BACKENDS[lang].load()
+        if lang == "jp" and mecari_runtime.ENABLED:
+            mecari_runtime.worker.warmup()
     return out
+
+
+def shutdown():
+    mecari_runtime.worker.close()
 
 
 def available() -> dict:
@@ -750,10 +956,19 @@ if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
     ok = warmup()
     print("loaded:", ok)
-    if not all(ok.values()):
+    mecari = available()["languages"]["jp"]["mecari"]
+    print("Mecari:", mecari)
+    if mecari["enabled"] and not mecari["ready"] and "--strict-mecari" in sys.argv:
+        sys.exit("Mecari unavailable, check the pinned runtime or OMNIVOICE_JA_MECARI")
+    if ENABLED and not all(ready for lang, ready in ok.items() if LANG_ENABLED[lang]):
         print("status:", available(), file=sys.stderr)
         sys.exit(1)
+    if ENABLED and LANG_ENABLED["jp"]:
+        check = normalize("jp", "毎月1日、あと10分。認証コードは{{otp:0012}}です。")[0]
+        if not all(word in check for word in ("ツイタチ", "ジュップン", "ゼロゼロイチニ")):
+            sys.exit("Japanese normalization self-test failed")
     for lang, sample in (
+        ("id", "Saldo Rp1.500.000. Nomor rekening 00123456."),
         ("vn", "Đơn hàng 150.000 VNĐ giao ngày 25/12/2023 lúc 14:30 [laughter]."),
         ("jp", "2023/11/14に150,000円を10km/hで、090-1234-5678まで [laughter]。"),
     ):

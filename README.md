@@ -1,174 +1,202 @@
 # omnivoice-normalizer
 
-A standalone text-normalization layer for Japanese and Vietnamese TTS,
-extracted from OmniVoice's HTTP TTS service. Turns written-form text (digits,
-dates, money, phone numbers, decimals) into the spoken form a TTS acoustic
-model can actually pronounce, before the request reaches the model.
+Convert Japanese, Vietnamese and Indonesian text into spoken form before
+speech synthesis. This is a standalone CPU library. It needs neither a GPU
+nor a running TTS server.
 
-```python
-import text_normalization as tn
-
-out, elapsed_ms, applied = tn.normalize("jp", "1,500,000,000円を予定しています。")
-# out == "ジューゴオクエンを予定しています。"   (15億円 = "juugo-oku-en", not a literal comma)
-
-out, elapsed_ms, applied = tn.normalize("vn", "Cuộc họp ngày 25/12/2023.")
-# out == "Cuộc họp ngày hai mươi lăm tháng mười hai năm hai nghìn không trăm hai mươi ba."
-```
-
-## Why this exists
-
-An acoustic model has no pronunciation for `"1,500,000,000"`, `"25/12/2023"`,
-or `"090-1234-5678"` — those are written-form conventions, not words. Left
-untouched, a duration estimator that sizes output audio from the written text
-also budgets it too short for what a speaker would actually say. This module
-sits in front of the model and rewrites exactly the spans that need it,
-leaving everything else untouched.
-
-| Language | Library | Approach |
-|---|---|---|
-| `vn` | [`soe-vinorm`](https://pypi.org/project/soe-vinorm/) | CRF non-standard-word tagger + rule expanders |
-| `jp` | [`WeTextProcessing`](https://pypi.org/project/WeTextProcessing/) (`tn.japanese`) + [`pyopenjtalk-plus`](https://pypi.org/project/pyopenjtalk-plus/) | pynini WFST grammar → kanji numerals, then only the *rewritten* fragments are re-read as kana via a morphological dictionary |
-
-Every import is lazy and every failure is non-fatal: if a library is missing
-or raises, the original text comes back with `applied=False` and the request
-still gets audio. Nothing here imports `torch` — it runs fine in a small
-CPU-only environment separate from the acoustic model's own dependency tree
-(which is exactly why this was split out).
+| Language | Input | Spoken form |
+| --- | --- | --- |
+| Japanese (`jp`) | `{{annual_rate:1.25}}` | ネンイッテンニーゴーパーセント |
+| Vietnamese (`vn`) | `150.000 đồng` | một trăm năm mươi nghìn đồng |
+| Indonesian (`id`) | `{{account:0012}} dan {{amount:0012}}.` | nol nol satu dua dan dua belas rupiah. |
 
 ## Install
 
+Use Python 3.11 in an isolated environment. The Vietnamese dependency pins
+NumPy below 2. The Japanese grammar cache must be writable by the application.
+
 ```bash
-pip install -r requirements.txt
+python3.11 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements.txt
+export OMNIVOICE_NORM_CACHE_DIR="$HOME/.cache/omnivoice-norm"
 ```
 
-`soe-vinorm` pins `numpy<2`; if your acoustic-model environment needs numpy
-2.x, keep this normalizer in its own virtualenv/conda env and call it as a
-separate process or service, the way the original TTS router does.
+If your platform lacks a Pynini wheel, create an environment with
+`conda create -n omnivoice-nlp -c conda-forge python=3.11 pynini=2.1.7 pip`
+and run the pip step inside that environment. Warm the libraries while
+network access is available so they can fetch any missing data.
 
-## API
+### Optional Japanese pronunciation prediction
+
+On Linux x86-64 with `curl`, install the pinned [Mecari pronunciation
+model](https://github.com/google/mecari/releases/tag/models-20261212) and
+its local WebAssembly runtime. Use a new, absolute directory that the worker
+can read. The default installation path is `/opt/omnivoice/mecari/20261212-v1`.
+
+```bash
+# Use this directory for a non-root installation
+export OMNIVOICE_MECARI_DIR="$HOME/.local/share/omnivoice/mecari/20261212-v1"
+python tools/install_mecari.py
+python text_normalization.py --strict-mecari
+```
+
+The installer verifies the SHA-256 of each download, including Node.js,
+the wrapper files, the pronunciation model and the license. It also accepts
+`--offline-dir` pointing to the five original files named in
+[the installer](tools/install_mecari.py). A changed upstream file fails
+verification. Reinstall into a fresh versioned directory when upgrading.
+For a root-run service, use a root-owned installation accessible to
+`nobody:nogroup`. The child drops privileges before starting Node.
+
+To run with the existing Japanese dictionary and rules alone, set
+`export OMNIVOICE_JA_MECARI=0` before starting Python. Disabling prediction
+preserves the banking rules and date and minute safeguards.
+
+## Python API
+
+Run from the repository root or place it on `PYTHONPATH`.
 
 ```python
 import text_normalization as tn
 
-tn.normalize(lang: str, text: str) -> tuple[str, float, bool]
-```
-Returns `(text, elapsed_ms, applied)`. `lang` is `"jp"` or `"vn"`
-(`tn.SUPPORTED_LANGS`). Never raises — any internal failure falls back to the
-original text with `applied=False`.
+ready = tn.warmup()  # or tn.warmup(["jp", "id"])
+if not all(ready.values()):
+    raise RuntimeError(f"Check language dependencies: {ready}")
 
-```python
-tn.warmup(langs=tn.SUPPORTED_LANGS) -> dict[str, bool]
+try:
+    for lang, text in [
+        ("jp", "毎月1日、あと10分。認証コードは{{otp:0012}}です。"),
+        ("vn", "Cuộc họp ngày 25/12/2023."),
+        ("id", "Saldo Anda {{amount:1.250.000,50}}."),
+    ]:
+        spoken, elapsed_ms, applied = tn.normalize(lang, text)
+        print(spoken, round(elapsed_ms, 2), applied)
+    print(tn.available()["languages"]["jp"]["mecari"])
+finally:
+    tn.shutdown()
 ```
-Loads every normalizer up front (builds/loads the Japanese FSTs, touches the
-Vietnamese CRF model) so the first real call doesn't pay that cost. Returns
-which languages loaded successfully.
 
-```python
-tn.available() -> dict
-```
-Status snapshot for a health check: whether the layer is enabled, the LRU
-cache's hit/miss counts, and per-language `{library, version, ready, error}`.
+- `warmup()` loads the selected languages, initializes the Japanese grammar
+  and dictionary and starts the optional worker. Its return value describes
+  base language readiness. Check `available()["languages"]["jp"]["mecari"]["ready"]`
+  separately for prediction.
+- `normalize(lang, text)` returns spoken text, milliseconds and a flag
+  indicating whether the text changed. Blank input, unknown languages and
+  disabled paths pass through unchanged.
+- `available()` reports library versions, readiness, errors, cache statistics
+  and worker counters. `shutdown()` closes the child at application shutdown.
+
+### Banking fields
+
+Use strings to retain leading zeros. When the caller knows what a number
+represents, put `{{type:value}}` in the text. Unit-bearing fields add their
+own units. The examples below use synthetic data.
+
+| Field | Japanese | Indonesian |
+| --- | --- | --- |
+| Digits | `otp`, `pin`, `account`, `card`, `branch`, `digits` | `otp`, `pin`, `account`, `card`, `va`, `digits` |
+| Phone and reference | `{{phone:+81-03}}`, `{{reference:AB-012}}` | `{{phone:+62812}}`, `{{reference:AB-012}}` |
+| Currency | `{{jpy:12,300}}`, `{{amount:12300}}`, `{{usd:1.25}}` | `{{amount:1.250.000,50}}` |
+| Rates and decimals | `{{rate:0.25}}`, `{{annual_rate:1.25}}`, `{{decimal:150.25}}` | `{{rate:3,50}}` |
+| Dates and times | `{{date:2026-04-01}}`, `{{expiry:08/29}}` | `{{date:13/12/2026}}`, `{{time:09:05}}` |
+
+Invalid fields raise `japanese_banking.InvalidJapaneseField` or
+`indonesian_normalization.InvalidField`, both subclasses of `ValueError`.
+An unavailable Indonesian backend or a failure processing protected Japanese
+text can raise `RuntimeError`. Handle these errors before synthesis. Never
+retry with the raw field markers. Ordinary Japanese and Vietnamese requests
+fall back to the input on normalization errors. Indonesian text and recognized
+sensitive Japanese text bypass the shared LRU. Avoid logging caller data.
+
+## Language behavior
+
+### Japanese
+
+[The Japanese pipeline](japanese_normalization.py) protects bracketed hints,
+telephone numbers and [banking fields](japanese_banking.py). It distinguishes
+`毎月1日` (first day of the month) from `1日かかります` (one day) and
+reads `あと10分` as `ジュップン` in context. Recognized products include
+NISA and iDeCo. For ambiguous names, supply the intended kana.
+
+One [local worker](mecari_runtime.py) uses `mecari_prons.bin.xz` for
+pronunciation only. Pitch prediction stays off. The worker receives masked
+context for eligible text up to 512 characters. Only aligned kana readings
+for selected spans enter the result. A 150 ms budget covers queueing and
+prediction. If the process fails, new requests can trigger a background
+restart after 15 seconds.
+
+The baseline combines [WeTextProcessing](https://pypi.org/project/WeTextProcessing/)
+and [pyopenjtalk-plus](https://pypi.org/project/pyopenjtalk-plus/). Rewritten
+numbers and counters are read together, including irregular forms such as
+4月 and 3本. A separate converter handles comma-grouped large integers from
+1億 to below 京. Bracketed hints and unmarked telephone numbers are preserved.
+See the [original digit and letter study](docs/research/ja-letter-readings.md)
+and the [current test cases](tests/data/ja_letter_readings.jsonl) for differences
+between baseline and predicted readings.
+
+### Indonesian
+
+[The Indonesian pipeline](indonesian_normalization.py) handles explicit
+fields and clear labels before calling [Revo Norm](https://revolab-sdn-bhd.github.io/revo-norm/)
+with `language="id"` for ordinary text. It distinguishes quantities from
+identifiers and handles rupiah, dates, time zones and percentages. When using
+VoxCPM2, pass the result to the model with `normalize=False` to avoid a second
+normalization pass.
+
+### Vietnamese
+
+[soe-vinorm](https://pypi.org/project/soe-vinorm/) expands dates, money and
+other non-standard words. The wrapper handles decimal punctuation, distinguishes
+thousands grouping and date cues, and title-cases likely names in all capitals.
+`OMNIVOICE_VN_DECIMAL_WORD` selects the spoken decimal separator.
 
 ## Configuration
 
-All via environment variables, read once at import time:
+Set environment variables before importing the module. Use `0`, `false` or
+`no` to turn off enabled switches.
 
 | Variable | Default | Effect |
-|---|---|---|
-| `OMNIVOICE_NORMALIZE` | on | `"0"`/`"false"`/`"no"` disables the whole layer |
-| `OMNIVOICE_NORMALIZE_JP` | on | disable just the Japanese path |
-| `OMNIVOICE_NORMALIZE_VN` | on | disable just the Vietnamese path |
-| `OMNIVOICE_NORM_CACHE_DIR` | `/root/.cache/omnivoice-norm` | where the Japanese FSTs are built/cached |
-| `OMNIVOICE_NORM_CACHE_SIZE` | `2048` | LRU entries for `(lang, text)` results |
-| `OMNIVOICE_NORM_MAX_CHARS` | `4000` | inputs longer than this pass through untouched (WFST normalization is superlinear on pathological input) |
-| `OMNIVOICE_NORM_MAX_GROWTH` | `25` | safety valve — output more than this many times longer than input falls back to the original text |
-| `OMNIVOICE_JA_TRANSLITERATE` | off | `"1"` renders Latin words as katakana |
+| --- | --- | --- |
+| `OMNIVOICE_NORMALIZE` | on | Enable normalization globally |
+| `OMNIVOICE_NORMALIZE_JP`, `OMNIVOICE_NORMALIZE_VN`, `OMNIVOICE_NORMALIZE_ID` | on | Enable each language independently |
+| `OMNIVOICE_JA_MECARI` | on | Enable the optional pronunciation worker |
+| `OMNIVOICE_MECARI_DIR` | `/opt/omnivoice/mecari/20261212-v1` | Absolute path to the pinned worker runtime |
+| `OMNIVOICE_JA_TRANSLITERATE` | off | Transliterate Latin words to katakana in the baseline |
+| `OMNIVOICE_VN_DECIMAL_WORD` | `phẩy` | Vietnamese decimal separator |
+| `OMNIVOICE_NORM_CACHE_DIR` | `/root/.cache/omnivoice-norm` | Japanese grammar cache |
+| `OMNIVOICE_NORM_CACHE_SIZE` | `2048` | Maximum LRU entries |
+| `OMNIVOICE_NORM_MAX_CHARS` | `4000` | Reject oversized Indonesian and sensitive Japanese text. Pass through ordinary JP/VN text |
+| `OMNIVOICE_NORM_MAX_GROWTH` | `25` | Limit output expansion relative to input length |
 
-A per-call escape hatch also exists at the caller level: pass `normalize=False`
-through to a router built on this module to bypass normalization for one
-request (see the original `router.py` this was extracted from, if you need
-that pattern).
-
-## Japanese specifics
-
-The Japanese path does more than digit-to-kanji conversion:
-
-- **Counter suffixes** (万/億/兆/月/年/時/人/本/…) already present in the
-  source text are folded into the same reading as the digits they attach to
-  (`"25万円"` → correctly read as one unit — `"万"` isn't left as a stray,
-  unread kanji character next to a kana number), and irregular readings
-  resolve correctly (4月 = *shigatsu*, not *yongatsu*; 3本 = *sanbon*, not
-  *sanhon*; 一兆 = *itchō* with the euphonic contraction).
-- **Large numbers (≥1億)** are grouped correctly in 万/億/兆 units — the
-  underlying WFST grammar (`tn.japanese`'s Cardinal, which Money/Date/
-  Fraction/Math/Measure all embed) only groups correctly up to 8 digits;
-  above that it fails unpredictably (digit-by-digit, or a literal Western
-  comma/zero-run leaking into what's supposed to be pure kanji). This module
-  detects comma-grouped numbers ≥100,000,000 and converts them itself,
-  before the broken grammar ever sees them.
-- **Phone numbers and serial/ID-shaped digit strings** are left exactly as
-  written (never spelled out), both hyphenated (`090-1234-5678`) and bare
-  (`09012345678`, or any other 9+-digit run with no comma grouping) — a
-  written phone number measures better heard-correctly than any spelled-out
-  alternative.
-- **Capital letters attached to a number** get their letter-name reading
-  together with the digits (`4R` → ヨンアール, `A4` → エイヨン, `H2O` →
-  エイチニオー, `B5判` → ビーゴ判). The reading is `pyopenjtalk`'s own
-  dictionary entry for the letter, which its kana formatter otherwise drops.
-  Only a run of one to four capitals directly next to a rewritten digit run is
-  read this way; acronyms and Latin words anywhere else (`（EU）`, `USBメモリ`,
-  `Windows11`) are left exactly as written, and unit symbols (`4V`, `10KB`)
-  are still read as units.
-
-**Deliberately out of scope** (documented, not silent bugs):
-- Lexicalised English-number forms keep a Japanese number reading: `F1` →
-  エフイチ (not エフワン), `3D` → サンディー, `5G` → ゴジー. A per-deployment
-  override table is the right place for these, not the generic rule.
-- Floor-plan codes: `4LDK` is read as four litres plus the letters
-  (`ヨンリットルディーケイ`) because the library's measure grammar consumes `4L`
-  before this module sees it.
-- `pyopenjtalk` occasionally misreads a kanji numeral once a letter is glued
-  to it: `13M` → ジューソーエム (十三 taken as the Osaka place name), `M18` →
-  エムワンハチ. Measured at 6 of 400 cases in the benchmark's `alnum` category.
-- A decimal tail on a ≥1億 amount (`"1,500,000,000.5"`) is left completely
-  untouched rather than partially converted.
-- Numbers ≥京 (10¹⁶) are left untouched — `pyopenjtalk` was empirically found
-  to mis-segment a reading at that magnitude as a proper name rather than a
-  number.
-- A leading `-`/`−` sign and full-width digit input aren't recognized by the
-  large-number converter.
-
-See the extensive comments in `text_normalization.py` for the empirical
-evidence behind each of these (what the broken grammar actually outputs,
-what a correct reading was verified to sound like via `pyopenjtalk`).
-
-## Testing
+## Tests and benchmarks
 
 ```bash
-python -m unittest discover -s tests -v
+# With the installed worker
+OMNIVOICE_JA_MECARI=1 python text_normalization.py --strict-mecari
+OMNIVOICE_JA_MECARI=1 python -m unittest discover -s tests -v
+OMNIVOICE_JA_MECARI=1 python tests/check_ja_letter_readings.py
+
+# With the prediction worker disabled
+OMNIVOICE_JA_MECARI=0 python -m unittest discover -s tests -v
+OMNIVOICE_JA_MECARI=0 python tests/check_ja_letter_readings.py
 ```
 
-## Benchmarks
+The suite covers all three languages, field validation, cache isolation,
+concurrent calls and recovery of a test-owned worker. Three worker tests
+require an installed, enabled runtime. Both modes check 76 Japanese cases,
+including seven with separate legacy expectations.
 
-`benchmarks/ja_normalization/` is the evaluation harness the Japanese fixes
-above were built and verified against:
+The [Japanese benchmark](benchmarks/ja_normalization/README.md) includes
+10,400 synthetic sentences across 26 categories and a separate real-text set.
 
 ```bash
 cd benchmarks/ja_normalization
-python build_dataset.py          # regenerate data/gold.jsonl + data/real.jsonl
-python bench.py                  # baseline vs. raw library vs. this module, scored against gold.jsonl
-python conformance.py            # runs WeTextProcessing's own test pairs through this wrapper
+python bench.py
+python conformance.py
 ```
 
-`data/gold.jsonl` (10,400 synthetic carrier sentences across 26 categories,
-with readings generated independently by `ja_reading.py`) and `data/real.jsonl`
-(real-world sentences for reference-free metrics) ship pre-built.
-
-> **Note:** `conformance.py` compares this module's output against
-> `tn.japanese`'s own raw test pairs verbatim. That comparison predates the
-> counter-suffix and kana-reading work above — this module now *deliberately*
-> diverges from the raw library's kanji output in the ways described above
-> (converting rewritten fragments to kana, protecting phone/serial numbers,
-> correcting large numbers), so most of today's "mismatches" are that
-> intentional divergence, not regressions. Read failures with that in mind
-> rather than treating the pass count as a correctness gate.
+Run `python build_dataset.py` only to regenerate the checked-in datasets.
+The conformance script compares against raw WeTextProcessing outputs.
+Kana conversion, protected identifiers and large-number handling can all
+produce expected differences. Inspect those cases separately.

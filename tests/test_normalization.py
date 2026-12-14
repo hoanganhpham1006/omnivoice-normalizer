@@ -1,6 +1,6 @@
 """Regression tests for the normalization layer (text_normalization.py).
 
-Run inside an env with WeTextProcessing, pyopenjtalk-plus and soe-vinorm
+Run inside an env with WeTextProcessing, pyopenjtalk-plus, soe-vinorm and revonorm
 installed (see the top-level README):
 
     python -m unittest discover -s tests -v
@@ -8,6 +8,7 @@ installed (see the top-level README):
 
 from __future__ import annotations
 
+import json
 import sys
 import unittest
 from pathlib import Path
@@ -264,7 +265,7 @@ class NormalizerBehaviourTests(unittest.TestCase):
                 self.assertIn(tag, out)
 
     def test_failure_falls_back_to_the_original_text(self) -> None:
-        """A broken normalizer must never fail a TTS request."""
+        """Ordinary Vietnamese text passes through on backend failure."""
         class _Exploding:
             def __call__(self, text: str) -> str:
                 raise RuntimeError("boom")
@@ -287,12 +288,119 @@ class NormalizerBehaviourTests(unittest.TestCase):
         self.assertEqual(out, text)
         self.assertFalse(applied)
 
-    def test_health_payload_reports_both_languages(self) -> None:
+    def test_vietnamese_dot_decimals_read_as_decimals(self) -> None:
+        """soe-vinorm treats "." as a thousands/date separator, so a dot-decimal
+        such as "6.6" came out as a date ("sáu tháng sáu"). It must read as a
+        decimal ("sáu phẩy sáu"), the same as the comma form."""
+        for text, reading in (
+            ("6.6", "sáu phẩy sáu"),
+            ("Điểm trung bình là 6.6.", "Điểm trung bình là sáu phẩy sáu."),
+            ("Giá 1.5 triệu", "Giá một phẩy năm triệu"),
+            ("0.5", "không phẩy năm"),
+            ("10.25", "mười phẩy hai mươi lăm"),
+            ("tăng 12.75% so với", "tăng mười hai phẩy bảy mươi lăm phần trăm so với"),
+        ):
+            with self.subTest(text=text):
+                out, _, _ = text_normalization.normalize("vn", text)
+                self.assertEqual(out, reading)
+
+    def test_vietnamese_two_digit_fractions_read_as_a_number(self) -> None:
+        """soe-vinorm reads fractions digit by digit ("bốn phẩy bảy năm"). A
+        two-digit fraction is read as a number, as a Vietnamese speaker says
+        it; a leading zero keeps the digit reading so the zero is not lost."""
+        for text, reading in (
+            ("4.75%", "bốn phẩy bảy mươi lăm phần trăm"),
+            ("4,75%", "bốn phẩy bảy mươi lăm phần trăm"),
+            ("lãi suất là 4.75% trên năm",
+             "lãi suất là bốn phẩy bảy mươi lăm phần trăm trên năm"),
+            ("1.234,56 đồng",
+             "một nghìn hai trăm ba mươi tư phẩy năm mươi sáu đồng"),
+            ("4.05%", "bốn phẩy không năm phần trăm"),
+            ("6.8%", "sáu phẩy tám phần trăm"),
+            ("kỳ hạn 12, 24 tháng", "kỳ hạn mười hai, hai mươi tư tháng"),
+        ):
+            with self.subTest(text=text):
+                out, _, _ = text_normalization.normalize("vn", text)
+                self.assertEqual(out, reading)
+
+    def test_vietnamese_decimal_word(self) -> None:
+        """Decimals are spoken with an explicit word, "phẩy" by default and
+        configurable; fractions other than 10-99 are read digit by digit, and a
+        literal "phẩy" in the input is left alone."""
+        f = text_normalization._vi_spell_decimals
+        self.assertEqual(f("3,1%"), "3 phẩy 1%")
+        self.assertEqual(f("3,1%", "chấm"), "3 chấm 1%")
+        self.assertEqual(f("12,125%"), "12 phẩy 1 2 5%")
+        self.assertEqual(f("4,05%"), "4 phẩy 0 5%")
+        self.assertEqual(f("lúc 14,30"), "lúc 14,30")
+        for text, reading in (
+            ("từ 3.1% đến 3.3% một năm",
+             "từ ba phẩy một phần trăm đến ba phẩy ba phần trăm một năm"),
+            ("12,125%", "mười hai phẩy một hai năm phần trăm"),
+            ("dấu phẩy", "dấu phẩy"),
+        ):
+            with self.subTest(text=text):
+                out, _, _ = text_normalization.normalize("vn", text)
+                self.assertEqual(out, reading)
+
+    def test_vietnamese_all_caps_names_are_title_cased(self) -> None:
+        """The vn tokenizer splits capitals into letter fragments, so a name
+        written "NGUYỄN NGỌC QUỲNH" was read as gibberish. Capitalised names go
+        to title case; acronyms (no diacritics, not a Vietnamese syllable, or
+        no form of address in front) keep their capitals."""
+        for text, reading in (
+            ("Cho em hỏi em đang nói chuyện với anh NGUYỄN NGỌC QUỲNH đúng không ạ?",
+             "Cho em hỏi em đang nói chuyện với anh Nguyễn Ngọc Quỳnh đúng không ạ?"),
+            ("anh TRẦN VĂN AN", "anh Trần Văn An"),
+            ("anh QUỲNH, chị HOA", "anh Quỳnh, chị Hoa"),
+            ("XIN CHÀO QUÝ KHÁCH", "Xin Chào Quý Khách"),
+            ("BIDV HÀ NỘI", "BIDV Hà Nội"),
+            ("tài khoản BIDV", "tài khoản BIDV"),
+            ("anh BIDV", "anh BIDV"),
+            ("khách hàng VIP", "khách hàng VIP"),
+            ("BIDV SMART BANKING", "BIDV SMART BANKING"),
+            ("[laughter] anh QUỲNH", "[laughter] anh Quỳnh"),
+        ):
+            with self.subTest(text=text):
+                out, _, _ = text_normalization.normalize("vn", text)
+                self.assertEqual(out, reading)
+
+    def test_vietnamese_dot_grouping_and_dates_are_untouched(self) -> None:
+        """Only unambiguous dot-decimals are rewritten: three-digit groups stay
+        thousands, and multi-dot runs and date cues stay dates."""
+        f = text_normalization._vi_dot_decimals_to_comma
+        for text in ("150.000 đồng", "1.500.000", "6.6.2023", "ngày 6.6",
+                     "192.168.1.1", "v6.6", "1.234,5"):
+            with self.subTest(text=text):
+                self.assertEqual(f(text), text)
+        out, _, _ = text_normalization.normalize("vn", "150.000 đồng")
+        self.assertEqual(out, "một trăm năm mươi nghìn đồng")
+
+    def test_japanese_letter_reading_test_set(self) -> None:
+        """tests/data/ja_letter_readings.jsonl is the contract for the
+        letter-reading rule: 37 target rows, 19 guards, 19 regressions and
+        one pinned known limitation, each with the exact full output and the
+        `applied` flag. tests/check_ja_letter_readings.py shows every
+        failure side by side."""
+        data = Path(__file__).with_name("data") / "ja_letter_readings.jsonl"
+        with data.open(encoding="utf-8") as fh:
+            cases = [json.loads(line) for line in fh if line.strip()]
+        self.assertEqual(len(cases), 76)
+        for case in cases:
+            with self.subTest(id=case["id"], kind=case["kind"], text=case["input"]):
+                out, _, applied = text_normalization.normalize("jp", case["input"])
+                worker = text_normalization.mecari_runtime.worker
+                key = "legacy" if "legacy" in case and not worker.ready else "expected"
+                self.assertEqual(out, case[key])
+                self.assertEqual(applied, case["applied"])
+
+    def test_health_payload_reports_all_languages(self) -> None:
         status = text_normalization.available()
         self.assertTrue(status["enabled"])
-        self.assertEqual(sorted(status["languages"]), ["jp", "vn"])
-        for lang in ("jp", "vn"):
+        self.assertEqual(sorted(status["languages"]), ["id", "jp", "vn"])
+        for lang in ("jp", "vn", "id"):
             self.assertTrue(status["languages"][lang]["ready"])
+        self.assertFalse(status["languages"]["jp"]["mecari"]["pitch"])
 
 
 if __name__ == "__main__":

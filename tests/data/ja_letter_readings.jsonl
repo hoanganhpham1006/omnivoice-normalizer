@@ -1,0 +1,76 @@
+{"id": "t01", "kind": "target", "input": "4R", "expected": "ヨンアール", "applied": true, "note": "the reported case"}
+{"id": "t02", "kind": "target", "input": "部屋は4Rです。", "expected": "部屋はヨンアールです。", "applied": true, "note": "in a sentence"}
+{"id": "t03", "kind": "target", "input": "1R", "expected": "イチアール", "applied": true, "note": "1 reads イチ, not ワン"}
+{"id": "t04", "kind": "target", "input": "12R", "expected": "ジューニアール", "applied": true, "note": "two-digit number"}
+{"id": "t05", "kind": "target", "input": "4K", "expected": "ヨンケイ", "applied": true, "note": "K is not a unit after a number"}
+{"id": "t06", "kind": "target", "input": "8K", "expected": "ハチケイ", "applied": true, "note": ""}
+{"id": "t07", "kind": "target", "input": "A4サイズ", "expected": "エイヨンサイズ", "applied": true, "note": "letter before the digit"}
+{"id": "t08", "kind": "target", "input": "B5判", "expected": "ビーゴ判", "applied": true, "note": "letter before, counter after"}
+{"id": "t09", "kind": "target", "input": "H2O", "expected": "エイチニオー", "applied": true, "note": "letters on both sides"}
+{"id": "t10", "kind": "target", "input": "H2O2", "expected": "エイチニオーニ", "applied": true, "note": "two digit rewrites in one token"}
+{"id": "t11", "kind": "target", "input": "USB4", "expected": "ユーエスビーヨン", "applied": true, "note": "three-letter run before"}
+{"id": "t12", "kind": "target", "input": "ISO9001", "expected": "アイエスオーキューセンイチ", "applied": true, "note": ""}
+{"id": "t13", "kind": "target", "input": "MI6", "expected": "エムアイロク", "applied": true, "note": ""}
+{"id": "t14", "kind": "target", "input": "G20", "expected": "ジーニジュー", "applied": true, "note": ""}
+{"id": "t15", "kind": "target", "input": "A3出口", "expected": "エイサン出口", "applied": true, "note": "followed by kanji"}
+{"id": "t16", "kind": "target", "input": "45RPM", "expected": "ヨンジューゴアールピーエム", "applied": true, "note": "three-letter run after"}
+{"id": "t17", "kind": "target", "input": "TPP11", "expected": "ティーピーピージューイチ", "applied": true, "note": ""}
+{"id": "t18", "kind": "target", "input": "4GL", "expected": "ヨンジーエル", "applied": true, "note": ""}
+{"id": "t19", "kind": "target", "input": "R-18", "expected": "アールジューハチ", "applied": true, "note": "hyphen: whitelist pair from the library"}
+{"id": "t20", "kind": "target", "input": "P2P", "expected": "ピーツーピー", "applied": true, "note": "library whitelist pair"}
+{"id": "t21", "kind": "target", "input": "B2B", "expected": "ビーツービー", "applied": true, "note": "library whitelist pair"}
+{"id": "t22", "kind": "target", "input": "4Rの部屋を予約しました。", "expected": "ヨンアールの部屋を予約しました。", "applied": true, "note": ""}
+{"id": "t23", "kind": "target", "input": "X4", "expected": "エックスヨン", "applied": true, "note": "X carries a devoiced-mora mark in the dictionary"}
+{"id": "t24", "kind": "target", "input": "4X", "expected": "ヨンエックス", "applied": true, "note": ""}
+{"id": "t25", "kind": "target", "input": "Q7", "expected": "キューナナ", "applied": true, "note": ""}
+{"id": "t26", "kind": "target", "input": "2B", "expected": "ニビー", "applied": true, "note": ""}
+{"id": "t27", "kind": "target", "input": "PS5", "expected": "ピーエスゴ", "applied": true, "note": ""}
+{"id": "t28", "kind": "target", "input": "MP3", "expected": "エムピーサン", "applied": true, "note": ""}
+{"id": "t29", "kind": "target", "input": "第4R", "expected": "第ヨンアール", "applied": true, "note": "ordinal prefix"}
+{"id": "t30", "kind": "target", "input": "サイズは4Rと5Rです。", "expected": "サイズはヨンアールとゴアールです。", "applied": true, "note": "two tokens in one sentence"}
+{"id": "g01", "kind": "guard", "input": "Aイチ", "expected": "Aイチ", "applied": false, "note": "no digit was rewritten, so a bare letter is never touched"}
+{"id": "g02", "kind": "guard", "input": "4V", "expected": "ヨンボルト", "applied": true, "note": "volt: measure grammar wins"}
+{"id": "g03", "kind": "guard", "input": "4W", "expected": "ヨンワット", "applied": true, "note": "watt"}
+{"id": "g04", "kind": "guard", "input": "4A", "expected": "ヨンアンペア", "applied": true, "note": "ampere"}
+{"id": "g05", "kind": "guard", "input": "10KB", "expected": "ジュッキロバイト", "applied": true, "note": "kilobyte"}
+{"id": "g06", "kind": "guard", "input": "100km", "expected": "ヒャッキロメートル", "applied": true, "note": ""}
+{"id": "g07", "kind": "guard", "input": "10kg", "expected": "ジュッキログラム", "applied": true, "note": ""}
+{"id": "g08", "kind": "guard", "input": "USBメモリ", "expected": "USBメモリ", "applied": false, "note": "no digit: untouched"}
+{"id": "g09", "kind": "guard", "input": "Windows11", "expected": "Windowsジューイチ", "applied": true, "note": "7-letter word: not folded"}
+{"id": "g10", "kind": "guard", "input": "COVID19", "expected": "COVIDジュック", "applied": true, "note": "5-letter run: not folded (ジュック is the library's pre-existing reading of 十九)"}
+{"id": "g11", "kind": "guard", "input": "Type2", "expected": "Typeニ", "applied": true, "note": "lowercase word"}
+{"id": "g12", "kind": "guard", "input": "iPhone 15", "expected": "iPhone ジューゴ", "applied": true, "note": "space-separated"}
+{"id": "g13", "kind": "guard", "input": "欧州連合（EU）は45%です。", "expected": "欧州連合（EU）はヨンジューゴパーセントです。", "applied": true, "note": "acronym next to a folded parenthesis, no digit: the digit gate"}
+{"id": "g14", "kind": "guard", "input": "国内総生産（GDP）は約2000兆円。", "expected": "国内総生産（GDP）は約ニセンチョー円。", "applied": true, "note": ""}
+{"id": "g15", "kind": "guard", "input": "4a", "expected": "ヨンa", "applied": true, "note": "lowercase letter not folded"}
+{"id": "g16", "kind": "guard", "input": "4Rx", "expected": "ヨンRx", "applied": true, "note": "run continues in lowercase: not folded"}
+{"id": "g17", "kind": "guard", "input": "ABCDE5", "expected": "ABCDEゴ", "applied": true, "note": "five capitals: not folded"}
+{"id": "g18", "kind": "guard", "input": "abc+5", "expected": "abcプラスゴ", "applied": true, "note": ""}
+{"id": "g19", "kind": "guard", "input": "JISは3種類あります。", "expected": "JISはサン種類あります。", "applied": true, "note": "acronym elsewhere in the sentence"}
+{"id": "r01", "kind": "regression", "input": "2023/11/14に150,000円を支払いました。", "expected": "ニセンニジューサンネンジューイチガツジューヨッカにジューゴマンエンを支払いました。", "applied": true, "note": ""}
+{"id": "r02", "kind": "regression", "input": "25万円です。", "expected": "ニジューゴマン円です。", "applied": true, "note": ""}
+{"id": "r03", "kind": "regression", "input": "250000円です。", "expected": "ニジューゴマンエンです。", "applied": true, "note": ""}
+{"id": "r04", "kind": "regression", "input": "100,000,000円です。", "expected": "イチオクエンです。", "applied": true, "note": ""}
+{"id": "r05", "kind": "regression", "input": "1,500,000,000円を予定しています。", "expected": "ジューゴオクエンを予定しています。", "applied": true, "note": ""}
+{"id": "r06", "kind": "regression", "input": "予算は1,000,000,000,000円を予定しています。", "expected": "予算はイッチョーエンを予定しています。", "applied": true, "note": ""}
+{"id": "r07", "kind": "regression", "input": "4月に行きます。", "expected": "シガツに行きます。", "applied": true, "note": ""}
+{"id": "r08", "kind": "regression", "input": "7月に行きます。", "expected": "シチガツに行きます。", "applied": true, "note": ""}
+{"id": "r09", "kind": "regression", "input": "3本ください。", "expected": "サンボンください。", "applied": true, "note": ""}
+{"id": "r10", "kind": "regression", "input": "1本ください。", "expected": "イッポンください。", "applied": true, "note": ""}
+{"id": "r11", "kind": "regression", "input": "電話は090-1234-5678です。", "expected": "電話は090-1234-5678です。", "applied": false, "note": "phone protected"}
+{"id": "r12", "kind": "regression", "input": "電話は09012345678までお願いします。", "expected": "電話は09012345678までお願いします。", "applied": false, "note": ""}
+{"id": "r13", "kind": "regression", "input": "整理番号は123456789012です。", "expected": "整理番号は123456789012です。", "applied": false, "note": ""}
+{"id": "r14", "kind": "regression", "input": "彼は [sigh] と言って3回うなずいた。", "expected": "彼は [sigh] と言ってサンカイうなずいた。", "applied": true, "note": "tag protected"}
+{"id": "r15", "kind": "regression", "input": "彼は [pron 1,500,000,000] と言った。", "expected": "彼は [pron 1,500,000,000] と言った。", "applied": false, "note": ""}
+{"id": "r16", "kind": "regression", "input": "こんにちは、世界。", "expected": "こんにちは、世界。", "applied": false, "note": "nothing to normalize"}
+{"id": "r17", "kind": "regression", "input": "3:40pm", "expected": "ゴゴサンジヨンジュップン", "applied": true, "note": ""}
+{"id": "r18", "kind": "regression", "input": "10km/hで走る。", "expected": "ジューキロメートルマイジで走る。", "applied": true, "note": ""}
+{"id": "r19", "kind": "regression", "input": "99,999,999円です。", "expected": "キューセンキューヒャクキュージューキューマンキューセンキューヒャクキュージューキューエンです。", "applied": true, "note": ""}
+{"id": "k01", "kind": "target", "input": "4LDK", "expected": "ヨンエルディーケー", "applied": true, "note": "Mecari pronunciation. Legacy fallback is tested separately.", "legacy": "ヨンリットルディーケイ"}
+{"id": "k02", "kind": "target", "input": "2DK", "expected": "ツーディーケー", "applied": true, "note": "Mecari pronunciation. Legacy fallback is tested separately.", "legacy": "ニディーケイ"}
+{"id": "k03", "kind": "target", "input": "F1", "expected": "エフワン", "applied": true, "note": "Mecari pronunciation. Legacy fallback is tested separately.", "legacy": "エフイチ"}
+{"id": "k04", "kind": "target", "input": "3D", "expected": "スリーディー", "applied": true, "note": "Mecari pronunciation. Legacy fallback is tested separately.", "legacy": "サンディー"}
+{"id": "k05", "kind": "target", "input": "5G", "expected": "ファイブジー", "applied": true, "note": "Mecari pronunciation. Legacy fallback is tested separately.", "legacy": "ゴジー"}
+{"id": "k06", "kind": "target", "input": "13M", "expected": "ジューサンエム", "applied": true, "note": "Mecari pronunciation. Legacy fallback is tested separately.", "legacy": "ジューソーエム"}
+{"id": "k07", "kind": "target", "input": "M18", "expected": "エムジューハチ", "applied": true, "note": "Mecari pronunciation. Legacy fallback is tested separately.", "legacy": "エムワンハチ"}
+{"id": "k08", "kind": "known_limitation", "input": "ABC5DEF", "expected": "エイビーシーゴデフ", "applied": true, "note": "DEF is a dictionary word"}
